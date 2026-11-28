@@ -2,6 +2,9 @@
     <!-- flet: permission {% for k, v in cookiecutter.options.android_permissions.items() %} {% if v == True %} -->
     <uses-permission android:name="{{ k }}" />
     <!-- flet: end of permission {% endif %} {% endfor %} -->
+    <!-- Personal build only (this template is never used for the Play Store build): read bank
+         alerts from the SMS inbox, so missed or older alerts can be imported. -->
+    <uses-permission android:name="android.permission.READ_SMS" />
 
     <!-- flet: feature {% for k, v in cookiecutter.options.android_features.items() %} -->
     <uses-feature android:name="{{ k }}" android:required="{% if v == True %}true{% else %}false{% endif %}" />

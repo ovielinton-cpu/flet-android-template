@@ -32,7 +32,21 @@ class NotificationCaptureService : NotificationListenerService() {
         } catch (e: Exception) { }
     }
 
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        // Catch up: alerts still sitting in the notification shade (for example ones that came
+        // while the phone had put this listener to sleep) are captured as soon as it reconnects.
+        // The app ignores anything it has already seen.
+        try {
+            activeNotifications?.forEach { capture(it) }
+        } catch (e: Exception) { }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
+        capture(sbn)
+    }
+
+    private fun capture(sbn: StatusBarNotification) {
         val pkg = sbn.packageName ?: return
 
         // Never capture our own app's notifications.
@@ -46,35 +60,49 @@ class NotificationCaptureService : NotificationListenerService() {
         if (flags and Notification.FLAG_ONGOING_EVENT != 0) return
         if (flags and Notification.FLAG_GROUP_SUMMARY != 0) return
 
-        val extras: Bundle = notification.extras
+        val extras: Bundle = notification.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
 
-        // SMS apps (Google Messages etc.) use MessagingStyle: the real message body is
-        // in EXTRA_MESSAGES, while EXTRA_TEXT can be just "2 new messages".
-        var messagingText = ""
+        // (body, time) pairs to save. SMS apps (Google Messages etc.) use MessagingStyle and
+        // put SEVERAL messages in one notification when alerts arrive close together, so every
+        // message is saved, not just the last one (that was how some alerts got lost).
+        val entries = mutableListOf<Pair<String, Long>>()
         try {
             val msgs = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
-            if (msgs != null && msgs.isNotEmpty()) {
-                val last = msgs[msgs.size - 1] as? Bundle
-                messagingText = last?.getCharSequence("text")?.toString().orEmpty()
+            msgs?.forEach { p ->
+                val b = p as? Bundle
+                if (b != null) {
+                    val body = b.getCharSequence("text")?.toString().orEmpty()
+                    val time = b.getLong("time", 0L)
+                    if (body.isNotBlank()) entries.add(Pair(body, if (time > 0L) time else sbn.postTime))
+                }
             }
         } catch (e: Exception) { }
 
-        val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-            ?.joinToString("\n") { it.toString() }.orEmpty()
-
-        val body = listOf(messagingText, bigText, lines, text).maxByOrNull { it.length }.orEmpty()
-        if (title.isBlank() && body.isBlank()) return
-
-        val entry = JSONObject().apply {
-            put("package", pkg)
-            put("title", title)
-            put("text", body)
-            put("posted_at", sbn.postTime)
+        if (entries.isEmpty()) {
+            // InboxStyle: one line per message. Save each line on its own.
+            val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                ?.map { it.toString() }?.filter { it.isNotBlank() }.orEmpty()
+            if (lines.size > 1) {
+                lines.forEach { entries.add(Pair(it, sbn.postTime)) }
+            } else {
+                val body = listOf(bigText, lines.joinToString("\n"), text).maxByOrNull { it.length }.orEmpty()
+                if (title.isBlank() && body.isBlank()) return
+                entries.add(Pair(body, sbn.postTime))
+            }
         }
-        appendLine(entry.toString())
+
+        for ((body, time) in entries) {
+            val entry = JSONObject().apply {
+                put("package", pkg)
+                put("title", title)
+                put("text", body)
+                put("posted_at", time)
+            }
+            appendLine(entry.toString())
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
